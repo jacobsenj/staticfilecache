@@ -150,6 +150,48 @@ final class StaticFileBackendTest extends AbstractTest
         self::assertSame(['Not cacheable'], $backend->get(self::URI)['explanation']);
     }
 
+    public function testExplanationWithoutLifetimeExpiresWithDefaultLifetime(): void
+    {
+        $this->configure();
+        $backend = $this->getBackend();
+        $response = (new Response())->withHeader('X-SFC-Explanation', ['Not cacheable']);
+
+        $this->frontend->set(self::URI, $response, ['explanation', 'pageId_1'], 0);
+
+        $data = $backend->get(self::URI);
+        self::assertSame(3600, $data['expires'] - $data['created']);
+        self::assertSame($GLOBALS['EXEC_TIME'] + 3600, (int) $this->connection->select(['expires'], 'cache_staticfilecache')->fetchOne());
+    }
+
+    public function testExplanationIsRemovedByGarbageCollection(): void
+    {
+        $this->configure();
+        $backend = $this->getBackend();
+        $response = (new Response())->withHeader('X-SFC-Explanation', ['Not cacheable']);
+        $this->frontend->set(self::URI, $response, ['explanation', 'pageId_1'], 0);
+        $GLOBALS['EXEC_TIME'] += 3601;
+
+        $backend->collectGarbage();
+
+        self::assertSame(0, (int) $this->connection->count('*', 'cache_staticfilecache', []));
+        self::assertSame(0, (int) $this->connection->count('*', 'cache_staticfilecache_tags', []));
+    }
+
+    public function testExpiredExplanationIsReplacedInBoostMode(): void
+    {
+        $this->configure(['boostMode' => '1']);
+        $backend = $this->getBackend();
+        $this->frontend->set(self::URI, (new Response())->withHeader('X-SFC-Explanation', ['Old']), ['explanation', 'pageId_1'], 3600);
+        $this->connection->update('cache_staticfilecache', ['expires' => 1], ['identifier' => self::URI]);
+
+        $this->frontend->set(self::URI, (new Response())->withHeader('X-SFC-Explanation', ['New']), ['explanation', 'pageId_1'], 3600);
+
+        self::assertSame(1, (int) $this->connection->count('*', 'cache_staticfilecache', []));
+        self::assertSame(2, (int) $this->connection->count('*', 'cache_staticfilecache_tags', []));
+        self::assertSame(['New'], $backend->get(self::URI)['explanation']);
+        self::assertSame(0, (int) $this->connection->count('*', 'tx_staticfilecache_queue', []));
+    }
+
     public function testSetWithHashedIdentifier(): void
     {
         $this->configure(['hashUriInCache' => '1']);
@@ -160,6 +202,34 @@ final class StaticFileBackendTest extends AbstractTest
         $row = $this->connection->select(['identifier', 'content'], 'cache_staticfilecache')->fetchAssociative();
         self::assertSame(hash('sha256', self::URI), $row['identifier']);
         self::assertSame(self::URI, unserialize($row['content'])['url']);
+    }
+
+    public function testSetExplanationWithHashedIdentifier(): void
+    {
+        $this->configure(['hashUriInCache' => '1']);
+        $this->getBackend();
+        $response = (new Response())->withHeader('X-SFC-Explanation', ['Not cacheable']);
+
+        $this->frontend->set(self::URI, $response, ['explanation', 'pageId_1'], 3600);
+        $this->frontend->set(self::URI, $response, ['explanation', 'pageId_1'], 3600);
+
+        $rows = $this->connection->select(['identifier', 'content'], 'cache_staticfilecache')->fetchAllAssociative();
+        self::assertCount(1, $rows);
+        self::assertSame(hash('sha256', self::URI), $rows[0]['identifier']);
+        self::assertSame(self::URI, unserialize($rows[0]['content'])['url']);
+        self::assertSame(['Not cacheable'], unserialize($rows[0]['content'])['explanation']);
+    }
+
+    public function testDatabaseErrorInExplanationDoesNotBreakTheFrontend(): void
+    {
+        $this->configure();
+        $this->getBackend();
+        $this->connection->executeStatement('DROP TABLE cache_staticfilecache_tags');
+        $response = (new Response())->withHeader('X-SFC-Explanation', ['Not cacheable']);
+
+        $this->frontend->set(self::URI, $response, ['explanation', 'pageId_1'], 3600);
+
+        self::assertSame([], $this->eventDispatcher->getEvents(GeneratorCreate::class));
     }
 
     public function testGetPriorityFromUriLengthAndPageRecord(): void
