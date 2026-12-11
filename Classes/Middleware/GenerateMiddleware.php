@@ -74,7 +74,8 @@ class GenerateMiddleware implements MiddlewareInterface
             $lifetime = $this->calculateLifetime($request, $response);
             $response = $response->withHeader('X-SFC-State', 'TYPO3 - add to cache');
         } else {
-            $lifetime = 0;
+            // The explanation expires like the page would, so the garbage collection could remove it
+            $lifetime = $this->calculateLifetime($request, $response);
             $response = $response->withHeader('X-SFC-State', 'TYPO3 - no cache');
         }
 

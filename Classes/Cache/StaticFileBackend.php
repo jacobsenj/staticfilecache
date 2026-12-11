@@ -35,6 +35,11 @@ use TYPO3\CMS\Frontend\Page\PageInformation;
  */
 class StaticFileBackend extends StaticDatabaseBackend implements TransientBackendInterface
 {
+    /**
+     * Lifetime of an explanation, if there is neither a lifetime nor a default lifetime (one day).
+     */
+    protected const EXPLANATION_FALLBACK_LIFETIME = 86400;
+
     protected EventDispatcherInterface $eventDispatcher;
 
     /**
@@ -60,18 +65,33 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
     public function set($entryIdentifier, $data, array $tags = [], $lifetime = null): void
     {
         /** @var ResponseInterface $data */
-        $realLifetime = $this->getRealLifetime($lifetime);
+        $isExplanation = \in_array('explanation', $tags, true);
+        $realLifetime = $isExplanation ? $this->getExplanationLifetime($lifetime) : $this->getRealLifetime($lifetime);
         $time = (new DateTimeService())->getCurrentTime();
         $databaseData = [
             'created' => $time,
             'expires' => ($time + $realLifetime),
             'priority' => $this->getPriority($entryIdentifier),
         ];
-        if (\in_array('explanation', $tags, true)) {
+        if ($this->isHashedIdentifier()) {
+            $databaseData['url'] = $entryIdentifier;
+            $entryIdentifierForDatabase = $this->hash($entryIdentifier);
+        } else {
+            $entryIdentifierForDatabase = $entryIdentifier;
+        }
+
+        if ($isExplanation) {
             $databaseData['explanation'] = $data->getHeader('X-SFC-Explanation');
-            if (!parent::has($entryIdentifier)) {
-                // Add only the details if there is no valid cache entry
-                parent::set($entryIdentifier, serialize($databaseData), $tags, $realLifetime);
+            try {
+                if (!parent::has($entryIdentifierForDatabase)) {
+                    // Add only the details if there is no valid cache entry.
+                    // Drop an expired entry directly (without boost mode queue), so it is replaced and not duplicated.
+                    parent::remove($entryIdentifierForDatabase);
+                    parent::set($entryIdentifierForDatabase, serialize($databaseData), $tags, $realLifetime);
+                }
+            } catch (\Exception $exception) {
+                // The explanation is only an information for the backend module and must not break the frontend
+                $this->logger->error('Error in cache explanation process', ['exception' => $exception]);
             }
 
             return;
@@ -87,13 +107,6 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
             $cacheDir = (string) PathUtility::pathinfo($fileName, PATHINFO_DIRNAME);
             if (!is_dir($cacheDir)) {
                 GeneralUtility::mkdir_deep($cacheDir);
-            }
-
-            if ($this->isHashedIdentifier()) {
-                $databaseData['url'] = $entryIdentifier;
-                $entryIdentifierForDatabase = $this->hash($entryIdentifier);
-            } else {
-                $entryIdentifierForDatabase = $entryIdentifier;
             }
 
             // call set in front of the generation, because the set method
@@ -337,6 +350,19 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
         foreach ($expiredIdentifiers as $identifier) {
             $this->removeStaticFiles($identifier);
         }
+    }
+
+    /**
+     * Explanations never get the "unlimited" lifetime: they would never be
+     * removed by the garbage collection and stay in the cache tables forever.
+     */
+    protected function getExplanationLifetime(?int $lifetime): int
+    {
+        if (null === $lifetime || $lifetime <= 0) {
+            $lifetime = $this->defaultLifetime > 0 ? $this->defaultLifetime : self::EXPLANATION_FALLBACK_LIFETIME;
+        }
+
+        return $this->getRealLifetime($lifetime);
     }
 
     protected function hash(string $entryIdentifier): string

@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace SFC\Staticfilecache\Tests\Unit\Middleware;
 
 use PHPUnit\Framework\MockObject\MockObject;
+use SFC\Staticfilecache\Cache\Listener\NoIntScriptsListener;
+use SFC\Staticfilecache\Cache\Listener\NoUserOrGroupSetListener;
+use SFC\Staticfilecache\Cache\Listener\NoWorkspacePreviewListener;
+use SFC\Staticfilecache\Cache\Listener\PageCacheableListener;
 use SFC\Staticfilecache\Event\CacheRuleEvent;
 use SFC\Staticfilecache\Middleware\PrepareMiddleware;
 use SFC\Staticfilecache\Service\HttpPushService;
@@ -78,6 +82,57 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
         self::assertSame('0', $response->getHeaderLine('X-SFC-Cachable'));
         self::assertSame(['First reason', 'Second reason'], $response->getHeader('X-SFC-Explanation'));
         self::assertContains('explanation', $response->getHeader('X-SFC-Tags'));
+    }
+
+    /**
+     * @return array<string, array{string[], bool}>
+     */
+    public static function explanationStorageProvider(): array
+    {
+        return [
+            'page related reason' => [[NoIntScriptsListener::class . ':INT_SCRIPT.1'], true],
+            'logged-in frontend user' => [[NoUserOrGroupSetListener::class], false],
+            'workspace preview' => [[NoWorkspacePreviewListener::class], false],
+            'visitor and page related reason' => [[NoUserOrGroupSetListener::class, PageCacheableListener::class], true],
+        ];
+    }
+
+    /**
+     * @param string[] $keys
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('explanationStorageProvider')]
+    public function testExplanationIsOnlyStoredForPageRelatedReasons(array $keys, bool $stored): void
+    {
+        $eventDispatcher = $this->getEventDispatcher(static function (object $event) use ($keys): void {
+            if ($event instanceof CacheRuleEvent) {
+                foreach ($keys as $key) {
+                    $event->addExplanation($key, 'Reason of ' . $key);
+                }
+            }
+        });
+
+        $response = $this->getMiddleware($eventDispatcher)->process($this->request, $this->getHandler(new HtmlResponse('')));
+
+        // Without X-SFC-Cachable header the GenerateMiddleware does not write to the cache
+        self::assertSame($stored, $response->hasHeader('X-SFC-Cachable'));
+        self::assertSame($stored, $response->hasHeader('X-SFC-Tags'));
+        self::assertCount(\count($keys), $response->getHeader('X-SFC-Explanation'));
+    }
+
+    public function testExplanationStorageCouldBeDisabled(): void
+    {
+        $this->setExtensionConfiguration(['disableExplanationStorage' => '1']);
+        $eventDispatcher = $this->getEventDispatcher(static function (object $event): void {
+            if ($event instanceof CacheRuleEvent) {
+                $event->addExplanation(PageCacheableListener::class, 'static cache disabled on page');
+            }
+        });
+
+        $response = $this->getMiddleware($eventDispatcher)->process($this->request, $this->getHandler(new HtmlResponse('')));
+
+        self::assertFalse($response->hasHeader('X-SFC-Cachable'));
+        self::assertFalse($response->hasHeader('X-SFC-Tags'));
+        self::assertSame(['static cache disabled on page'], $response->getHeader('X-SFC-Explanation'));
     }
 
     public function testSkipProcessing(): void

@@ -102,11 +102,11 @@ final class GenerateMiddlewareTest extends AbstractMiddlewareTest
         self::assertSame('TYPO3 - add to cache', $response->getHeaderLine('X-SFC-State'));
     }
 
-    public function testResponseWithExplanationIsStoredWithoutLifetime(): void
+    public function testResponseWithExplanationIsStoredWithPageLifetime(): void
     {
         $this->setExtensionConfiguration(['debugHeaders' => '1']);
         $this->cache->expects(self::never())->method('get');
-        $this->cache->expects(self::once())->method('set')->with(self::anything(), self::anything(), self::anything(), 0);
+        $this->cache->expects(self::once())->method('set')->with(self::anything(), self::anything(), self::anything(), 86400);
 
         $cachableResponse = $this->getCachableResponse()->withHeader('X-SFC-Explanation', 'Not allowed');
         $response = $this->getMiddleware()->process($this->getRequest(), $this->getHandler($cachableResponse));

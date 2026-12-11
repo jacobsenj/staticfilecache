@@ -46,6 +46,9 @@ useFallbackMiddleware = 1
 # cat=basic; type=boolean; label=Hash URI in cache (BETA!!!): Hash the URI in cache so the cache identifier is short. Avoid problems with very large URIs
 hashUriInCache = 0
 
+# cat=basic; type=boolean; label=Disable explanation storage: Do not store the reason why a page is not cachable in the cache tables. Reduces the database writes for not cachable pages, but the backend module does not show the reason anymore.
+disableExplanationStorage = 0
+
 # cat=basic; type=boolean; label=Use rawurldecode for path: call the PHP method rawurldecode for the cache filename path of the URI
 rawurldecodeCacheFileName = 0
 

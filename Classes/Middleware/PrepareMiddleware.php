@@ -11,6 +11,8 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use SFC\Staticfilecache\Cache\Listener\NoUserOrGroupSetListener;
+use SFC\Staticfilecache\Cache\Listener\NoWorkspacePreviewListener;
 use SFC\Staticfilecache\Event\CacheRuleEvent;
 use SFC\Staticfilecache\Service\ConfigurationService;
 use SFC\Staticfilecache\Service\HttpPushService;
@@ -53,17 +55,21 @@ class PrepareMiddleware implements MiddlewareInterface
                 $cacheTags[] = 'sfc_domain_' . str_replace('.', '_', $event->getRequest()->getUri()->getHost());
             }
 
+            $storeInCache = true;
             if (empty($event->getExplanation())) {
                 $response = $response->withHeader('X-SFC-Cachable', '1');
             } else {
-                $cacheTags[] = 'explanation';
-                $response = $response->withHeader('X-SFC-Cachable', '0');
                 foreach ($event->getExplanation() as $item) {
                     $response = $response->withAddedHeader('X-SFC-Explanation', $item);
                 }
+                $storeInCache = $this->isExplanationStorable($event->getExplanation());
+                if ($storeInCache) {
+                    $cacheTags[] = 'explanation';
+                    $response = $response->withHeader('X-SFC-Cachable', '0');
+                }
             }
 
-            if (!empty($cacheTags)) {
+            if ($storeInCache && !empty($cacheTags)) {
                 $response = $response->withHeader('X-SFC-Tags', $cacheTags);
             }
         }
@@ -96,5 +102,38 @@ class PrepareMiddleware implements MiddlewareInterface
         }
 
         return $response;
+    }
+
+    /**
+     * Checks whether the explanation why the page is not cachable should be
+     * stored in the cache (to display it in the backend module).
+     *
+     * Every stored explanation is a write to the cache tables (incl. all cache
+     * tags of the page). Explanations that only depend on the current visitor
+     * (e.g. a logged-in frontend user) say nothing about the page itself and
+     * are not stored, see https://github.com/lochmueller/staticfilecache/issues/453
+     *
+     * @param array<string, string> $explanation
+     */
+    protected function isExplanationStorable(array $explanation): bool
+    {
+        if ($this->configurationService->isBool('disableExplanationStorage')) {
+            return false;
+        }
+
+        return [] !== array_diff(array_keys($explanation), $this->getVisitorRelatedExplanationKeys());
+    }
+
+    /**
+     * Explanation keys (rule listener classes) that only depend on the current visitor.
+     *
+     * @return string[]
+     */
+    protected function getVisitorRelatedExplanationKeys(): array
+    {
+        return [
+            NoUserOrGroupSetListener::class,
+            NoWorkspacePreviewListener::class,
+        ];
     }
 }
