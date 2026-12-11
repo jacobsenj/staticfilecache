@@ -86,8 +86,10 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
                 if (!parent::has($entryIdentifierForDatabase)) {
                     // Add only the details if there is no valid cache entry.
                     // Drop an expired entry directly (without boost mode queue), so it is replaced and not duplicated.
-                    parent::remove($entryIdentifierForDatabase);
-                    parent::set($entryIdentifierForDatabase, serialize($databaseData), $tags, $realLifetime);
+                    $this->retryOnLock(function () use ($entryIdentifierForDatabase, $databaseData, $tags, $realLifetime): void {
+                        parent::remove($entryIdentifierForDatabase);
+                        parent::set($entryIdentifierForDatabase, serialize($databaseData), $tags, $realLifetime);
+                    });
                 }
             } catch (\Exception $exception) {
                 // The explanation is only an information for the backend module and must not break the frontend
@@ -111,7 +113,7 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
 
             // call set in front of the generation, because the set method
             // of the DB backend also call remove (this remove do not remove the folder already created above)
-            parent::set($entryIdentifierForDatabase, serialize($databaseData), $tags, $realLifetime);
+            $this->retryOnLock(fn() => parent::set($entryIdentifierForDatabase, serialize($databaseData), $tags, $realLifetime));
 
             $this->removeStaticFiles($entryIdentifier);
 
@@ -208,7 +210,7 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
         }
 
         if ($this->removeStaticFiles($entryIdentifier)) {
-            return parent::remove($entryIdentifier);
+            return $this->retryOnLock(fn(): bool => parent::remove($entryIdentifier));
         }
 
         return false;
@@ -307,7 +309,8 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
             $this->removeStaticFiles($identifier);
         }
 
-        parent::flushByTags($tags);
+        // Do not call the core implementation: it selects the identifiers again and deletes them in huge chunks
+        $this->removeByIdentifiers($identifiers);
     }
 
     /**
@@ -331,7 +334,9 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
         foreach ($identifiers as $identifier) {
             $this->removeStaticFiles($identifier);
         }
-        parent::flushByTag($tag);
+
+        // Do not call the core implementation: it selects the identifiers again and deletes them in huge chunks
+        $this->removeByIdentifiers($identifiers);
     }
 
     /**
@@ -346,10 +351,13 @@ class StaticFileBackend extends StaticDatabaseBackend implements TransientBacken
     public function collectGarbage(): void
     {
         $expiredIdentifiers = GeneralUtility::makeInstance(CacheRepository::class)->findExpiredIdentifiers();
-        parent::collectGarbage();
+        // Remove the files first: with "hashUriInCache" the file path is read from the database entry
         foreach ($expiredIdentifiers as $identifier) {
             $this->removeStaticFiles($identifier);
         }
+        // Remove the expired entries in small chunks, the core garbage collection removes the rest (e.g. orphaned tags)
+        $this->removeByIdentifiers($expiredIdentifiers);
+        parent::collectGarbage();
     }
 
     /**
