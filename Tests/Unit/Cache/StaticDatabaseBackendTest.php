@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SFC\Staticfilecache\Tests\Unit\Cache;
 
+use Doctrine\DBAL\Driver\Exception as DriverException;
+use Doctrine\DBAL\Exception\DeadlockException;
 use SFC\Staticfilecache\Tests\Unit\AbstractTest;
 use SFC\Staticfilecache\Tests\Unit\Fixtures\TestStaticDatabaseBackend;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
@@ -79,6 +81,113 @@ final class StaticDatabaseBackendTest extends AbstractTest
         self::assertSame(50, $backend->realLifetime(50));
         self::assertGreaterThan(100, $maximumLifetime);
         self::assertSame($maximumLifetime, $backend->realLifetime($maximumLifetime + 1));
+    }
+
+    public function testRemoveByIdentifiersInChunks(): void
+    {
+        $this->setExtensionConfiguration();
+        $connection = $this->createDatabase(
+            'CREATE TABLE cache_staticfilecache (id INTEGER PRIMARY KEY, identifier TEXT, expires INTEGER, content BLOB)',
+            'CREATE TABLE cache_staticfilecache_tags (id INTEGER PRIMARY KEY, identifier TEXT, tag TEXT)',
+        );
+        foreach (['e', 'a', 'd', 'b', 'c', 'keep'] as $identifier) {
+            $connection->insert('cache_staticfilecache', ['identifier' => $identifier, 'expires' => 0, 'content' => '']);
+            $connection->insert('cache_staticfilecache_tags', ['identifier' => $identifier, 'tag' => 'pageId_1']);
+        }
+        // Five identifiers (incl. a duplicate) with a chunk size of two
+        $this->getBackend()->removeIdentifiers(['e', 'a', 'd', 'b', 'c', 'a']);
+
+        self::assertSame(['keep'], $connection->select(['identifier'], 'cache_staticfilecache')->fetchFirstColumn());
+        self::assertSame(['keep'], $connection->select(['identifier'], 'cache_staticfilecache_tags')->fetchFirstColumn());
+    }
+
+    public function testRetryAfterDeadlock(): void
+    {
+        $this->setExtensionConfiguration();
+        $backend = $this->getBackend();
+        $calls = 0;
+
+        $result = $backend->retry(function () use (&$calls): string {
+            if (++$calls < 3) {
+                throw $this->getDeadlockException();
+            }
+
+            return 'done';
+        });
+
+        self::assertSame('done', $result);
+        self::assertSame(3, $calls);
+        self::assertSame(2, $backend->waits);
+    }
+
+    public function testRetryGivesUpAfterMaximumAttempts(): void
+    {
+        $this->setExtensionConfiguration();
+        $backend = $this->getBackend();
+        $calls = 0;
+
+        $exception = null;
+        try {
+            $backend->retry(function () use (&$calls): void {
+                ++$calls;
+                throw $this->getDeadlockException();
+            });
+        } catch (DeadlockException $exception) {
+        }
+
+        self::assertInstanceOf(DeadlockException::class, $exception);
+        self::assertSame(3, $calls);
+
+        // The backend is usable again after the failed retry
+        self::assertSame('ok', $backend->retry(static fn(): string => 'ok'));
+    }
+
+    public function testNoRetryForOtherExceptions(): void
+    {
+        $this->setExtensionConfiguration();
+        $backend = $this->getBackend();
+        $calls = 0;
+
+        $this->expectException(\RuntimeException::class);
+        try {
+            $backend->retry(static function () use (&$calls): void {
+                ++$calls;
+                throw new \RuntimeException('Other problem');
+            });
+        } finally {
+            self::assertSame(1, $calls);
+        }
+    }
+
+    public function testNestedRetryDoesNotMultiplyAttempts(): void
+    {
+        $this->setExtensionConfiguration();
+        $backend = $this->getBackend();
+        $innerCalls = 0;
+
+        try {
+            $backend->retry(function () use ($backend, &$innerCalls): void {
+                $backend->retry(function () use (&$innerCalls): void {
+                    ++$innerCalls;
+                    throw $this->getDeadlockException();
+                });
+            });
+        } catch (DeadlockException) {
+        }
+
+        self::assertSame(3, $innerCalls);
+    }
+
+    private function getDeadlockException(): DeadlockException
+    {
+        $driverException = new class ('Deadlock found when trying to get lock', 1213) extends \Exception implements DriverException {
+            public function getSQLState(): string
+            {
+                return '40001';
+            }
+        };
+
+        return new DeadlockException($driverException, null);
     }
 
     private function registerExtensionPath(): void

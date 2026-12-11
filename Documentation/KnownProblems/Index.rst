@@ -44,3 +44,24 @@ By using the garbage collection of the core. Please select the right backend.
 The Typo3DatabaseBackend should only selected in combination with the
 StaticFileCacheBackend to avoid problems in the cache structure.
 
+
+Deadlocks and lock wait timeouts
+--------------------------------
+
+StaticFileCache writes to the cache tables during frontend requests and deletes
+from them when caches are flushed (e.g. when an editor saves a record). With a lot of
+cache tags (e.g. ``frontend.cache.autoTagging``) or a lot of parallel requests MySQL/MariaDB
+could report deadlocks or lock wait timeouts.
+
+StaticFileCache deletes the entries in small, sorted chunks and retries an operation that
+failed because of a deadlock or a lock wait timeout. If the problems remain, the transaction
+isolation level ``READ COMMITTED`` reduces the locks of InnoDB (no gap locks) a lot:
+
+.. code-block:: php
+
+   $GLOBALS['TYPO3_CONF_VARS']['DB']['Connections']['Default']['initCommands']
+       = 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;';
+
+If your connection already has ``initCommands``, append the statement instead of replacing them.
+Please check the impact on your installation (e.g. other extensions or replication) before
+you change the isolation level.
