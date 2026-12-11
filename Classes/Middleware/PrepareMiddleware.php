@@ -13,6 +13,7 @@ use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use SFC\Staticfilecache\Event\CacheRuleEvent;
 use SFC\Staticfilecache\Service\ConfigurationService;
+use SFC\Staticfilecache\Service\DryRunService;
 use SFC\Staticfilecache\Service\HttpPushService;
 use SFC\Staticfilecache\Service\InlineAssetsService;
 use TYPO3\CMS\Extbase\Utility\DebuggerUtility;
@@ -23,7 +24,8 @@ class PrepareMiddleware implements MiddlewareInterface
         protected readonly EventDispatcherInterface $eventDispatcher,
         protected readonly HttpPushService          $httpPushService,
         protected readonly ConfigurationService          $configurationService,
-        protected readonly InlineAssetsService $inlineAssetsService
+        protected readonly InlineAssetsService $inlineAssetsService,
+        protected readonly DryRunService $dryRunService,
     ) {}
 
     /**
@@ -42,6 +44,11 @@ class PrepareMiddleware implements MiddlewareInterface
 
         $event = new CacheRuleEvent($request, $explanation, $skipProcessing, $response);
         $this->eventDispatcher->dispatch($event);
+
+        if ($this->dryRunService->isDryRunRequest($request)) {
+            // Only report the result: without the X-SFC-Cachable header the GenerateMiddleware does not write to the cache
+            return $this->addDryRunHeaders($response, $event);
+        }
 
         if (!$event->isSkipProcessing()) {
 
@@ -96,5 +103,20 @@ class PrepareMiddleware implements MiddlewareInterface
         }
 
         return $response;
+    }
+
+    protected function addDryRunHeaders(ResponseInterface $response, CacheRuleEvent $event): ResponseInterface
+    {
+        $cachable = !$event->isSkipProcessing() && empty($event->getExplanation());
+        $response = $response->withHeader(
+            DryRunService::RESULT_HEADER,
+            $cachable ? DryRunService::RESULT_CACHABLE : DryRunService::RESULT_NOT_CACHABLE
+        );
+        foreach ($event->getExplanation() as $item) {
+            // Header values must not contain line breaks
+            $response = $response->withAddedHeader(DryRunService::EXPLANATION_HEADER, (string) preg_replace('/\s+/', ' ', $item));
+        }
+
+        return $response->withHeader('Cache-Control', 'no-store');
     }
 }

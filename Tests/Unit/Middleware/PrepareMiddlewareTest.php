@@ -7,6 +7,7 @@ namespace SFC\Staticfilecache\Tests\Unit\Middleware;
 use PHPUnit\Framework\MockObject\MockObject;
 use SFC\Staticfilecache\Event\CacheRuleEvent;
 use SFC\Staticfilecache\Middleware\PrepareMiddleware;
+use SFC\Staticfilecache\Service\DryRunService;
 use SFC\Staticfilecache\Service\HttpPushService;
 use SFC\Staticfilecache\Service\InlineAssetsService;
 use TYPO3\CMS\Core\Cache\CacheDataCollector;
@@ -29,6 +30,8 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
 
     protected ServerRequest $request;
 
+    protected DryRunService $dryRunService;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -36,6 +39,7 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
         $this->httpPushService->method('getHttpPushHeaders')->willReturn([]);
         $this->inlineAssetsService = $this->createMock(InlineAssetsService::class);
         $this->inlineAssetsService->method('replaceInlineContent')->willReturnArgument(0);
+        $this->dryRunService = $this->createStub(DryRunService::class);
 
         $collector = new CacheDataCollector();
         $collector->addCacheTags(new CacheTag('pageId_1'), new CacheTag('tt_content'));
@@ -80,6 +84,40 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
         self::assertContains('explanation', $response->getHeader('X-SFC-Tags'));
     }
 
+    public function testDryRunReportsExplanationWithoutCacheHeaders(): void
+    {
+        $this->dryRunService = $this->createStub(DryRunService::class);
+        $this->dryRunService->method('isDryRunRequest')->willReturn(true);
+        $eventDispatcher = $this->getEventDispatcher(static function (object $event): void {
+            if ($event instanceof CacheRuleEvent) {
+                $event->addExplanation('first', "First\nreason");
+                $event->addExplanation('second', 'Second reason');
+                $event->setSkipProcessing(true);
+            }
+        });
+
+        $response = $this->getMiddleware($eventDispatcher)->process($this->request, $this->getHandler(new HtmlResponse('')));
+
+        self::assertSame(DryRunService::RESULT_NOT_CACHABLE, $response->getHeaderLine(DryRunService::RESULT_HEADER));
+        self::assertSame(['First reason', 'Second reason'], $response->getHeader(DryRunService::EXPLANATION_HEADER));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        // Without X-SFC-Cachable the GenerateMiddleware does not write to the cache
+        self::assertFalse($response->hasHeader('X-SFC-Cachable'));
+        self::assertFalse($response->hasHeader('X-SFC-Tags'));
+    }
+
+    public function testDryRunReportsCachablePage(): void
+    {
+        $this->dryRunService = $this->createStub(DryRunService::class);
+        $this->dryRunService->method('isDryRunRequest')->willReturn(true);
+
+        $response = $this->getMiddleware()->process($this->request, $this->getHandler(new HtmlResponse('')));
+
+        self::assertSame(DryRunService::RESULT_CACHABLE, $response->getHeaderLine(DryRunService::RESULT_HEADER));
+        self::assertFalse($response->hasHeader(DryRunService::EXPLANATION_HEADER));
+        self::assertFalse($response->hasHeader('X-SFC-Cachable'));
+    }
+
     public function testSkipProcessing(): void
     {
         $eventDispatcher = $this->getEventDispatcher(static function (object $event): void {
@@ -100,7 +138,7 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
         $inlineAssetsService = $this->createMock(InlineAssetsService::class);
         $inlineAssetsService->expects(self::once())->method('replaceInlineContent')->with('original')->willReturn('replaced');
 
-        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $this->httpPushService, $this->setExtensionConfiguration(), $inlineAssetsService);
+        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $this->httpPushService, $this->setExtensionConfiguration(), $inlineAssetsService, $this->dryRunService);
         $response = $middleware->process($this->request, $this->getHandler(new HtmlResponse('original')));
 
         self::assertSame('replaced', (string) $response->getBody());
@@ -118,7 +156,7 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
                 ['path' => '/bild-ä.png', 'type' => 'image'],
             ]);
 
-        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $httpPushService, $this->setExtensionConfiguration(), $this->inlineAssetsService);
+        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $httpPushService, $this->setExtensionConfiguration(), $this->inlineAssetsService, $this->dryRunService);
         $response = $middleware->process($this->request, $this->getHandler(new HtmlResponse('content')));
 
         self::assertSame([
@@ -135,7 +173,7 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
             ['path' => '/font.woff2', 'type' => 'font'],
         ]);
 
-        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $httpPushService, $this->setExtensionConfiguration(['sendHttp2PushNoPush' => '1']), $this->inlineAssetsService);
+        $middleware = new PrepareMiddleware($this->getEventDispatcher(), $httpPushService, $this->setExtensionConfiguration(['sendHttp2PushNoPush' => '1']), $this->inlineAssetsService, $this->dryRunService);
         $response = $middleware->process($this->request, $this->getHandler(new HtmlResponse('content')));
 
         self::assertSame([
@@ -151,6 +189,7 @@ final class PrepareMiddlewareTest extends AbstractMiddlewareTest
             $this->httpPushService,
             $this->setExtensionConfiguration($GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['staticfilecache'] ?? []),
             $this->inlineAssetsService,
+            $this->dryRunService,
         );
     }
 }
