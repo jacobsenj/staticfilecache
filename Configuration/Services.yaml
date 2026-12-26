@@ -59,6 +59,12 @@ services:
         identifier: 'T3CrawlerIndexingProcessListenerFallback'
         event: SFC\Staticfilecache\Event\CacheRuleFallbackEvent
 
+  SFC\Staticfilecache\Cache\Listener\NoErrorPageSubRequestListener:
+    tags:
+      - name: event.listener
+        identifier: 'NoErrorPageSubRequestListenerFallback'
+        event: SFC\Staticfilecache\Event\CacheRuleFallbackEvent
+
   SFC\Staticfilecache\Cache\Listener\ValidRequestMethodListener:
     tags:
       - name: event.listener
